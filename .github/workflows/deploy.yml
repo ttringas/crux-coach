@@ -1,29 +1,94 @@
-name: Deploy to Production
+# Production/staging deploys are gated by the CI workflow.
+# Pushes to staging/main run CI first; this workflow deploys only successful CI runs.
+name: Deploy to Coolify
 
 on:
-  push:
-    branches: [ main ]
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [staging, main]
   workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment to deploy
+        required: true
+        type: choice
+        options: [staging, production]
+        default: staging
+
+permissions:
+  contents: read
+
+env:
+  COOLIFY_API_BASE: ${{ secrets.COOLIFY_API_BASE }}
+  COOLIFY_API_TOKEN: ${{ secrets.COOLIFY_API_TOKEN }}
+  COOLIFY_STAGING_APP_UUID: ${{ secrets.COOLIFY_STAGING_APP_UUID }}
+  COOLIFY_PRODUCTION_APP_UUID: ${{ secrets.COOLIFY_PRODUCTION_APP_UUID }}
+  COOLIFY_APP_UUID: ${{ secrets.COOLIFY_APP_UUID }}
+
+concurrency:
+  group: deploy-${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_branch || inputs.environment }}
+  cancel-in-progress: true
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     steps:
-      - name: Trigger Coolify deployment
-        env:
-          COOLIFY_API_TOKEN: ${{ secrets.COOLIFY_API_TOKEN }}
-          COOLIFY_APP_UUID: ${{ secrets.COOLIFY_APP_UUID }}
-          COOLIFY_API_BASE: ${{ secrets.COOLIFY_API_BASE }}
+      - name: Resolve deployment target
+        id: target
         run: |
           set -euo pipefail
 
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            DEPLOY_ENV="${{ inputs.environment }}"
+          elif [ "${{ github.event.workflow_run.head_branch }}" = "main" ]; then
+            DEPLOY_ENV="production"
+          else
+            DEPLOY_ENV="staging"
+          fi
+
+          PRODUCTION_DEFAULT_UUID=""
+          case "$DEPLOY_ENV" in
+            staging)
+              APP_UUID="$COOLIFY_STAGING_APP_UUID"
+              ;;
+            production)
+              APP_UUID="${COOLIFY_PRODUCTION_APP_UUID:-${COOLIFY_APP_UUID:-$PRODUCTION_DEFAULT_UUID}}"
+              ;;
+            *)
+              echo "::error::Unknown deploy environment: $DEPLOY_ENV"
+              exit 1
+              ;;
+          esac
+
+          if [ -z "$APP_UUID" ]; then
+            echo "::error::$DEPLOY_ENV deploy requires the matching COOLIFY_*_APP_UUID secret"
+            exit 1
+          fi
+
+          echo "deploy_env=$DEPLOY_ENV" >> "$GITHUB_OUTPUT"
+          echo "app_uuid=$APP_UUID" >> "$GITHUB_OUTPUT"
+
+      - name: Trigger Coolify deploy
+        run: |
+          set -euo pipefail
+
+          API_BASE="${COOLIFY_API_BASE:-http://62.238.14.120:8000/api/v1}"
           : "${COOLIFY_API_TOKEN:?COOLIFY_API_TOKEN is required}"
-          : "${COOLIFY_APP_UUID:?COOLIFY_APP_UUID is required}"
-          : "${COOLIFY_API_BASE:?COOLIFY_API_BASE is required}"
 
-          response=$(curl -fsS -X POST \
-            -H "Authorization: Bearer ${COOLIFY_API_TOKEN}" \
-            -H "Content-Type: application/json" \
-            "${COOLIFY_API_BASE}/deploy?uuid=${COOLIFY_APP_UUID}&force=true")
+          echo "Deploying Crux Coach to ${{ steps.target.outputs.deploy_env }}"
+          response=$(curl -sS -w "\n%{http_code}" -X POST "$API_BASE/deploy?uuid=${{ steps.target.outputs.app_uuid }}&force=true" -H "Authorization: Bearer ${COOLIFY_API_TOKEN}" -H "Accept: application/json")
 
-          echo "$response"
+          http_code=$(echo "$response" | tail -1)
+          body=$(echo "$response" | head -n -1)
+
+          echo "Response: $body"
+          echo "HTTP Status: $http_code"
+
+          if [ "$http_code" != "200" ]; then
+            echo "::error::Coolify deploy trigger failed with HTTP $http_code"
+            exit 1
+          fi
+
+          echo "✅ Deploy triggered successfully"

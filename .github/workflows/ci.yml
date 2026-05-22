@@ -1,55 +1,45 @@
+# CI policy: full checks run at promotion boundaries, not on every PR push.
+# - PRs: add `ci:run` or `deploy:staging` label, or use workflow_dispatch, when CI is needed.
+# - staging/main: full CI runs automatically before deploy workflows can trigger.
 name: CI
 
 on:
+  workflow_dispatch:
   pull_request:
+    types: [labeled]
   push:
-    branches: [ main ]
+    branches: [staging, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  scan_ruby:
+  quality:
+    name: Quality checks
     runs-on: ubuntu-latest
+    if: >-
+      github.event_name != 'pull_request' ||
+      contains(github.event.pull_request.labels.*.name, 'ci:run') ||
+      contains(github.event.pull_request.labels.*.name, 'deploy:staging')
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up Ruby
         uses: ruby/setup-ruby@v1
         with:
           ruby-version: .ruby-version
           bundler-cache: true
-
-      - name: Scan for common Rails security vulnerabilities using static analysis
+      - name: Scan Ruby security vulnerabilities
         run: bin/brakeman --no-pager
 
-  scan_js:
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: .ruby-version
-          bundler-cache: true
-
-      - name: Scan for security vulnerabilities in JavaScript dependencies
+      - name: Scan JavaScript dependencies
         run: bin/importmap audit
-
-  lint:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: .ruby-version
-          bundler-cache: true
 
       - name: Lint code for consistent style
         run: bin/rubocop -f github
-
