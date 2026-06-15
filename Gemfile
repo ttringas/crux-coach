@@ -63,6 +63,6 @@ gem "faker", "~> 3.6"
 gem "ruby-openai", "~> 8.3"
 gem "resend", "~> 0.8"
 
-gem "shoulda-matchers", "~> 7.0", group: :test
+gem "shoulda-matchers", "~> 8.0", group: :test
 
 gem "dotenv-rails", "~> 3.2", groups: [ :development, :test ]
